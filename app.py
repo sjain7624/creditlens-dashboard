@@ -815,7 +815,7 @@ def main() -> None:
                 st.info("No annual statements were returned by Yahoo Finance for this ticker.")
             else:
                 st.dataframe(company["financials"], hide_index=True, use_container_width=True)
-                _chart_financials(company["financials"], market, key_prefix=f"fin_tab_empty_{company['ticker']}")}")
+                _chart_financials(company["financials"], market, key_prefix=f"fin_tab_empty_{company['ticker']}")
         for index in [3, 4, 5]:
             with tabs[index]:
                 st.info("Complete the analyst-confirmed facility and CFADS inputs in the Credit overview tab to unlock this module.")

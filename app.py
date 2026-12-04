@@ -270,7 +270,11 @@ def _get_user_inputs(source: dict[str, Any], market: dict[str, Any]) -> dict[str
     return st.session_state.get("credit_inputs")
 
 
-def _chart_financials(financials: pd.DataFrame, market: dict[str, Any]) -> None:
+def _chart_financials(
+    financials: pd.DataFrame,
+    market: dict[str, Any],
+    key_prefix: str = "fin",
+) -> None:
     if financials.empty:
         st.info("Yahoo Finance did not return annual statements for this ticker.")
         return
@@ -278,30 +282,64 @@ def _chart_financials(financials: pd.DataFrame, market: dict[str, Any]) -> None:
     data["Period"] = data["Period"].map(_period_label)
     col1, col2 = st.columns(2)
     with col1:
-        metrics = [x for x in ["revenue", "ebitda", "net_income"] if x in data.columns and data[x].notna().any()]
+        metrics = [
+            x
+            for x in ["revenue", "ebitda", "net_income"]
+            if x in data.columns and data[x].notna().any()
+        ]
         if metrics:
-            fig = px.bar(data, x="Period", y=metrics, barmode="group", title="Revenue, EBITDA and net income", labels={"value": market.get("display_unit"), "variable": "Measure"})
-            fig.update_layout(template="plotly_white", height=360, margin=dict(l=10, r=10, t=55, b=10), legend_title_text="")
+            fig = px.bar(
+                data,
+                x="Period",
+                y=metrics,
+                barmode="group",
+                title="Revenue, EBITDA and net income",
+                labels={
+                    "value": market.get("display_unit"),
+                    "variable": "Measure",
+                },
+            )
+            fig.update_layout(
+                template="plotly_white",
+                height=360,
+                margin=dict(l=10, r=10, t=55, b=10),
+                legend_title_text="",
+            )
             st.plotly_chart(
-                fig,
-                use_container_width=True,
-                key=f"{key_prefix}_rev_ebitda_ni"
+                fig, use_container_width=True, key=f"{key_prefix}_rev_ebitda_ni"
             )
     with col2:
         if {"revenue", "ebitda"}.issubset(data.columns):
-            data["EBITDA margin"] = data["ebitda"] / data["revenue"].replace(0, np.nan) * 100
+            data["EBITDA margin"] = (
+                data["ebitda"] / data["revenue"].replace(0, np.nan) * 100
+            )
             if "net_income" in data.columns:
-                data["Net margin"] = data["net_income"] / data["revenue"].replace(0, np.nan) * 100
-            cols = [x for x in ["EBITDA margin", "Net margin"] if x in data and data[x].notna().any()]
-            if cols:
-                fig = px.line(data, x="Period", y=cols, markers=True, title="Profitability trend", labels={"value": "%", "variable": "Margin"})
-                fig.update_layout(template="plotly_white", height=360, margin=dict(l=10, r=10, t=55, b=10), legend_title_text="")
-                st.plotly_chart(
-                    fig,
-                    use_container_width=True,
-                    key="dscr_projection_chart"
+                data["Net margin"] = (
+                    data["net_income"] / data["revenue"].replace(0, np.nan) * 100
                 )
-
+            cols = [
+                x
+                for x in ["EBITDA margin", "Net margin"]
+                if x in data and data[x].notna().any()
+            ]
+            if cols:
+                fig = px.line(
+                    data,
+                    x="Period",
+                    y=cols,
+                    markers=True,
+                    title="Profitability trend",
+                    labels={"value": "%", "variable": "Margin"},
+                )
+                fig.update_layout(
+                    template="plotly_white",
+                    height=360,
+                    margin=dict(l=10, r=10, t=55, b=10),
+                    legend_title_text="",
+                )
+                st.plotly_chart(
+                    fig, use_container_width=True, key=f"{key_prefix}_margins"
+                )
 
 def _render_company_overview(company: dict[str, Any]) -> None:
     market = company["market"]
@@ -328,7 +366,7 @@ def _render_company_overview(company: dict[str, Any]) -> None:
     cols = st.columns(4)
     for i, (label, field) in enumerate(fields):
         cols[i % 4].metric(label, _money(latest.get(field), prefix))
-    _chart_financials(financials, market, key_prefix=f"overview_{company.get('ticker', 'default')}")
+    _chart_financials(financials, market, key_prefix=f"overview_{company['ticker']}")}")
     if not company["price_history"].empty:
         prices = company["price_history"].reset_index()
         date_col = prices.columns[0]
@@ -712,7 +750,7 @@ def main() -> None:
                 st.info("No annual financial statement data was returned for this ticker.")
             else:
                 st.dataframe(financials, hide_index=True, use_container_width=True)
-                _chart_financials(financials, market, key_prefix=f"overview_{company.get('ticker', 'default')}")
+                _chart_financials(financials, market, key_prefix=f"overview_{company['ticker']}")}")
             st.markdown("#### Selected historical indicators")
             indicators = {
                 "Revenue growth (%)": latest.get("revenue_growth_pct"),
@@ -777,7 +815,7 @@ def main() -> None:
                 st.info("No annual statements were returned by Yahoo Finance for this ticker.")
             else:
                 st.dataframe(company["financials"], hide_index=True, use_container_width=True)
-                _chart_financials(company["financials"], market, key_prefix=f"fin_tab_empty_{company.get('ticker', 'default')}")
+                _chart_financials(company["financials"], market, key_prefix=f"fin_tab_empty_{company['ticker']}")}")
         for index in [3, 4, 5]:
             with tabs[index]:
                 st.info("Complete the analyst-confirmed facility and CFADS inputs in the Credit overview tab to unlock this module.")

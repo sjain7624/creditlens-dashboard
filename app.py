@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import io
 import os
-import hashlib
 from typing import Any
 
 import numpy as np
@@ -11,14 +11,14 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from src.yahoo_data import fetch_company, latest_period
 from src.credit_engine import (
+    altman_z_public_manufacturing,
     calculate_credit_metrics,
     calculate_crri,
-    project_cfads,
     preliminary_flags,
-    altman_z_public_manufacturing,
+    project_cfads,
 )
+from src.yahoo_data import fetch_company, latest_period
 
 st.set_page_config(
     page_title="CREDITLENS | Corporate Credit Intelligence",
@@ -86,6 +86,23 @@ def _period_label(period: Any) -> str:
         return str(period)
 
 
+def _resolve_market_cap(market: dict[str, Any], latest: dict[str, Any]) -> float | None:
+    mcap = _safe_float(market.get("market_cap"))
+    if mcap is not None:
+        return mcap
+    price = _safe_float(market.get("current_price"))
+    scale = _safe_float(market.get("scale_factor")) or 1.0
+    for share_key in ("shares_outstanding", "implied_shares", "shares"):
+        shares = _safe_float(market.get(share_key)) or _safe_float(latest.get(share_key))
+        if price is not None and shares is not None and shares > 0:
+            raw_val = price * shares
+            # If raw_val is already in display units vs raw currency units, normalize cleanly
+            if market.get("currency") == "INR" and market.get("display_unit") == "INR crore" and raw_val > 1e8:
+                return raw_val / 1e7
+            return raw_val / scale if scale > 1 and raw_val > 1e8 else raw_val
+    return None
+
+
 def _effective_tax_rate(latest: dict[str, Any]) -> float | None:
     pretax = _get_latest(latest, "pretax_income")
     tax = _get_latest(latest, "tax_provision")
@@ -97,6 +114,7 @@ def _effective_tax_rate(latest: dict[str, Any]) -> float | None:
 
 def _derive_source_inputs(data: dict[str, Any]) -> dict[str, float | None]:
     latest = latest_period(data)
+    market = data.get("market", {})
     revenue = _get_latest(latest, "revenue")
     ebitda = _get_latest(latest, "ebitda")
     ebit = _get_latest(latest, "ebit")
@@ -132,7 +150,7 @@ def _derive_source_inputs(data: dict[str, Any]) -> dict[str, float | None]:
         "reported_operating_cash_flow": _get_latest(latest, "operating_cash_flow"),
         "reported_capex": _get_latest(latest, "capital_expenditure"),
         "reported_cash_taxes": _get_latest(latest, "cash_taxes_paid"),
-        "market_cap": data.get("market", {}).get("market_cap"),
+        "market_cap": _resolve_market_cap(market, latest),
         "cogs": _get_latest(latest, "cost_of_revenue"),
         "operating_nwc": _get_latest(latest, "operating_working_capital"),
     }
@@ -147,21 +165,15 @@ def _num_input(label: str, key: str, default: float | None, help_text: str = "",
     return st.number_input(**kwargs)
 
 
-def _value_with_source(label: str, field: str, source_values: dict[str, Any], suffix: str = "", help_text: str = "", min_value: float | None = None, allow_negative: bool = False) -> float | None:
-    raw = source_values.get(field)
-    prefix = "Yahoo Finance" if raw is not None else "Not available from Yahoo Finance"
-    st.caption(f"{prefix}: {_money(raw, suffix=suffix) if raw is not None else 'enter manually'}")
-    return _num_input(label, field, raw, help_text=help_text, min_value=min_value if not allow_negative else None, step=0.1)
-
-
 def _get_user_inputs(source: dict[str, Any], market: dict[str, Any]) -> dict[str, Any] | None:
     unit = market.get("display_unit", "currency units")
-    latest = latest_period(source)
     source_values = _derive_source_inputs(source)
     uploaded_overrides = st.session_state.get("input_overrides", {})
+
     def preset(field: str) -> float | None:
         uploaded = _safe_float(uploaded_overrides.get(field))
         return uploaded if uploaded is not None else source_values.get(field)
+
     reported_capex = source_values.get("reported_capex")
     prefix = _currency_prefix(market)
     st.markdown("### Credit assumptions and facility details")
@@ -270,11 +282,7 @@ def _get_user_inputs(source: dict[str, Any], market: dict[str, Any]) -> dict[str
     return st.session_state.get("credit_inputs")
 
 
-def _chart_financials(
-    financials: pd.DataFrame,
-    market: dict[str, Any],
-    key_prefix: str = "fin",
-) -> None:
+def _chart_financials(financials: pd.DataFrame, market: dict[str, Any], key_prefix: str) -> None:
     if financials.empty:
         st.info("Yahoo Finance did not return annual statements for this ticker.")
         return
@@ -282,11 +290,7 @@ def _chart_financials(
     data["Period"] = data["Period"].map(_period_label)
     col1, col2 = st.columns(2)
     with col1:
-        metrics = [
-            x
-            for x in ["revenue", "ebitda", "net_income"]
-            if x in data.columns and data[x].notna().any()
-        ]
+        metrics = [x for x in ["revenue", "ebitda", "net_income"] if x in data.columns and data[x].notna().any()]
         if metrics:
             fig = px.bar(
                 data,
@@ -294,34 +298,16 @@ def _chart_financials(
                 y=metrics,
                 barmode="group",
                 title="Revenue, EBITDA and net income",
-                labels={
-                    "value": market.get("display_unit"),
-                    "variable": "Measure",
-                },
+                labels={"value": market.get("display_unit"), "variable": "Measure"},
             )
-            fig.update_layout(
-                template="plotly_white",
-                height=360,
-                margin=dict(l=10, r=10, t=55, b=10),
-                legend_title_text="",
-            )
-            st.plotly_chart(
-                fig, use_container_width=True, key=f"{key_prefix}_rev_ebitda_ni"
-            )
+            fig.update_layout(template="plotly_white", height=360, margin=dict(l=10, r=10, t=55, b=10), legend_title_text="")
+            st.plotly_chart(fig, use_container_width=True, key=f"{key_prefix}_rev_ebitda_ni")
     with col2:
         if {"revenue", "ebitda"}.issubset(data.columns):
-            data["EBITDA margin"] = (
-                data["ebitda"] / data["revenue"].replace(0, np.nan) * 100
-            )
+            data["EBITDA margin"] = data["ebitda"] / data["revenue"].replace(0, np.nan) * 100
             if "net_income" in data.columns:
-                data["Net margin"] = (
-                    data["net_income"] / data["revenue"].replace(0, np.nan) * 100
-                )
-            cols = [
-                x
-                for x in ["EBITDA margin", "Net margin"]
-                if x in data and data[x].notna().any()
-            ]
+                data["Net margin"] = data["net_income"] / data["revenue"].replace(0, np.nan) * 100
+            cols = [x for x in ["EBITDA margin", "Net margin"] if x in data and data[x].notna().any()]
             if cols:
                 fig = px.line(
                     data,
@@ -331,21 +317,18 @@ def _chart_financials(
                     title="Profitability trend",
                     labels={"value": "%", "variable": "Margin"},
                 )
-                fig.update_layout(
-                    template="plotly_white",
-                    height=360,
-                    margin=dict(l=10, r=10, t=55, b=10),
-                    legend_title_text="",
-                )
-                st.plotly_chart(
-                    fig, use_container_width=True, key=f"{key_prefix}_margins"
-                )
+                fig.update_layout(template="plotly_white", height=360, margin=dict(l=10, r=10, t=55, b=10), legend_title_text="")
+                st.plotly_chart(fig, use_container_width=True, key=f"{key_prefix}_margins")
+
 
 def _render_company_overview(company: dict[str, Any]) -> None:
     market = company["market"]
     financials = company["financials"]
     latest = latest_period(company)
     prefix = _currency_prefix(market)
+    mcap = _resolve_market_cap(market, latest)
+    beta = _safe_float(market.get("beta"))
+
     st.subheader("Borrower and company profile")
     st.markdown(f"### {market.get('long_name')}  ·  `{company['ticker']}`")
     st.caption(f"{market.get('exchange')} | {market.get('sector')} | {market.get('industry')} | {market.get('country')} | Reporting currency: {market.get('currency')}")
@@ -354,9 +337,10 @@ def _render_company_overview(company: dict[str, Any]) -> None:
         st.warning("This CREDITLENS build is designed around manufacturing borrowers. The ticker is still analysed, but confirm that the company is a manufacturing business before interpreting industry-specific indicators.")
     metrics = st.columns(4)
     metrics[0].metric("Share price", _money(market.get("current_price"), prefix))
-    metrics[1].metric("Market capitalisation", _money(market.get("market_cap"), prefix))
+    metrics[1].metric("Market capitalisation", _money(mcap, prefix))
     metrics[2].metric("Enterprise value", _money(market.get("enterprise_value"), prefix))
-    metrics[3].metric("Beta", _multiple(market.get("beta")))
+    metrics[3].metric("Beta", _multiple(beta))
+
     st.markdown("#### Latest reported financial period")
     fields = [
         ("Revenue", "revenue"), ("EBITDA", "ebitda"), ("EBIT", "ebit"),
@@ -366,18 +350,16 @@ def _render_company_overview(company: dict[str, Any]) -> None:
     cols = st.columns(4)
     for i, (label, field) in enumerate(fields):
         cols[i % 4].metric(label, _money(latest.get(field), prefix))
+
     _chart_financials(financials, market, key_prefix=f"overview_{company['ticker']}")
+
     if not company["price_history"].empty:
         prices = company["price_history"].reset_index()
         date_col = prices.columns[0]
         if "Close" in prices.columns:
             fig = px.line(prices, x=date_col, y="Close", title=f"{company['ticker']} — adjusted daily price history")
             fig.update_layout(template="plotly_white", height=310, yaxis_title=f"Price ({market.get('currency')})", margin=dict(l=10, r=10, t=50, b=10))
-            st.plotly_chart(
-                fig,
-                use_container_width=True,
-                key="stress_test_chart"
-            )
+            st.plotly_chart(fig, use_container_width=True, key=f"price_history_{company['ticker']}")
 
 
 def _render_repayment(inputs: dict[str, Any], market: dict[str, Any]) -> tuple[dict[str, Any], pd.DataFrame, dict[str, Any]]:
@@ -402,23 +384,28 @@ def _render_repayment(inputs: dict[str, Any], market: dict[str, Any]) -> tuple[d
     fig.add_trace(go.Bar(x=projection["Year"], y=projection["CFADS"], name="CFADS"))
     fig.add_trace(go.Bar(x=projection["Year"], y=projection["Debt service"], name="Debt service"))
     fig.update_layout(barmode="group", title="Projected CFADS vs total debt service", template="plotly_white", height=370, yaxis_title=market.get("display_unit"), margin=dict(l=10, r=10, t=55, b=10))
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, use_container_width=True, key=f"cfads_vs_debt_service_{inputs['ticker']}")
+
     dscr_fig = px.line(projection, x="Year", y="DSCR", markers=True, title="Projected DSCR across facility tenor")
     dscr_fig.add_hline(y=metrics["minimum_dscr"], line_dash="dash", annotation_text="Configured minimum")
     dscr_fig.add_hline(y=metrics["target_dscr"], line_dash="dot", annotation_text="Configured target")
     dscr_fig.update_layout(template="plotly_white", height=330, yaxis_title="DSCR (x)", margin=dict(l=10, r=10, t=55, b=10))
-    st.plotly_chart(dscr_fig, use_container_width=True)
+    st.plotly_chart(dscr_fig, use_container_width=True, key=f"projected_dscr_{inputs['ticker']}")
+
     st.markdown("#### Annual repayment schedule")
     st.dataframe(projection.style.format({c: "{:,.2f}" for c in projection.select_dtypes(include=[np.number]).columns}), use_container_width=True, hide_index=True)
     csv = projection.to_csv(index=False).encode("utf-8")
-    st.download_button("Download repayment projection CSV", csv, f"{inputs['ticker']}_repayment_projection.csv", "text/csv")
+    st.download_button("Download repayment projection CSV", csv, f"{inputs['ticker']}_repayment_projection.csv", "text/csv", key=f"dl_repayment_{inputs['ticker']}")
     flags = preliminary_flags(inputs, metrics)
     st.markdown("#### Credit review flags")
     for flag in flags:
         message = f"**{flag['signal']}** — {flag['detail']}"
-        if flag["severity"] == "High": st.error(message)
-        elif flag["severity"] == "Medium": st.warning(message)
-        else: st.success(message)
+        if flag["severity"] == "High":
+            st.error(message)
+        elif flag["severity"] == "Medium":
+            st.warning(message)
+        else:
+            st.success(message)
     return metrics, projection, {"flags": flags}
 
 
@@ -446,8 +433,8 @@ def _render_stress(inputs: dict[str, Any], metrics: dict[str, Any], market: dict
     fig = px.line(stressed, x="Year", y="DSCR", markers=True, title="DSCR under selected downside assumptions")
     fig.add_hline(y=metrics["minimum_dscr"], line_dash="dash", annotation_text="Configured minimum")
     fig.update_layout(template="plotly_white", height=330, yaxis_title="DSCR (x)", margin=dict(l=10, r=10, t=55, b=10))
-    st.plotly_chart(fig, use_container_width=True)
-    # Sensitivity table: revenue decline x interest-rate shock, with margin and DSO shocks held fixed.
+    st.plotly_chart(fig, use_container_width=True, key=f"stressed_dscr_{inputs['ticker']}")
+
     declines = [0, 5, 10, 15, 20, 25]
     rate_shocks = [0, 1, 2, 3, 4]
     matrix = []
@@ -490,7 +477,6 @@ def _earnings_quality_flags(latest: dict[str, Any]) -> list[dict[str, str]]:
 
 
 def _render_financial_health(inputs: dict[str, Any], metrics: dict[str, Any], latest: dict[str, Any], market: dict[str, Any], is_manufacturing_confirmed: bool) -> None:
-    prefix = _currency_prefix(market)
     a, b, c, d = st.columns(4)
     a.metric("Net debt / EBITDA", _multiple(metrics.get("net_debt_ebitda")))
     b.metric("Current ratio", _multiple(metrics.get("current_ratio")))
@@ -530,7 +516,6 @@ def _render_financial_health(inputs: dict[str, Any], metrics: dict[str, Any], la
 def _render_crri(metrics: dict[str, Any], stress_dscr: float | None) -> None:
     enriched = dict(metrics)
     enriched["stress_dscr"] = stress_dscr
-    from src.credit_engine import calculate_crri
     score = calculate_crri(enriched)
     st.markdown("### CREDITLENS Repayment Resilience Index (CRRI)")
     st.caption("A transparent, preliminary internal screening construct. Weights and bands are configurable design assumptions, not a regulator, rating-agency or lender-approved credit rating. Its stress component uses the app's standard sensitivity case: revenue -10%, EBITDA margin -2 percentage points, interest rates +2 percentage points and DSO +15 days.")
@@ -586,9 +571,9 @@ def _render_data_sources(company: dict[str, Any], latest: dict[str, Any]) -> Non
     col1, col2 = st.columns(2)
     with col1:
         if not company["financials"].empty:
-            st.download_button("Download standardised annual financials", company["financials"].to_csv(index=False).encode("utf-8"), f"{company['ticker']}_annual_financials.csv", "text/csv")
+            st.download_button("Download standardised annual financials", company["financials"].to_csv(index=False).encode("utf-8"), f"{company['ticker']}_annual_financials.csv", "text/csv", key=f"dl_fin_{company['ticker']}")
     with col2:
-        st.download_button("Download raw source mapping summary", pd.DataFrame([latest]).to_csv(index=False).encode("utf-8"), f"{company['ticker']}_latest_period_inputs.csv", "text/csv")
+        st.download_button("Download raw source mapping summary", pd.DataFrame([latest]).to_csv(index=False).encode("utf-8"), f"{company['ticker']}_latest_period_inputs.csv", "text/csv", key=f"dl_raw_{company['ticker']}")
     with st.expander("Raw Yahoo Finance statements"):
         for name, frame in company["statements_raw"].items():
             st.markdown(f"**{name.replace('_', ' ').title()}**")
@@ -620,7 +605,6 @@ def main() -> None:
                     st.session_state.pop("ai_memo", None)
                     st.session_state.pop("input_overrides", None)
                     st.session_state.pop("input_upload_signature", None)
-                    # Remove old form values so one ticker's assumptions are not carried into another.
                     for key in list(st.session_state.keys()):
                         if str(key).startswith("in_") or str(key).startswith("tax_override_"):
                             st.session_state.pop(key, None)
@@ -628,6 +612,7 @@ def main() -> None:
                 except Exception as exc:
                     st.error(f"Unable to retrieve ticker data: {exc}")
         if st.button("Clear current company", use_container_width=True):
+            cached_company.clear()
             for key in ["company_data", "credit_inputs", "ai_memo", "stress_scenario", "input_overrides"]:
                 st.session_state.pop(key, None)
             st.rerun()
@@ -750,7 +735,7 @@ def main() -> None:
                 st.info("No annual financial statement data was returned for this ticker.")
             else:
                 st.dataframe(financials, hide_index=True, use_container_width=True)
-                _chart_financials(financials, market, key_prefix=f"overview_{company['ticker']}")
+                _chart_financials(financials, market, key_prefix=f"fin_tab_active_{company['ticker']}")
             st.markdown("#### Selected historical indicators")
             indicators = {
                 "Revenue growth (%)": latest.get("revenue_growth_pct"),
@@ -777,9 +762,12 @@ def main() -> None:
             combined_flags = preliminary_flags(inputs, metrics) + _earnings_quality_flags(latest)
             for flag in combined_flags:
                 msg = f"**{flag['signal']}** — {flag['detail']}"
-                if flag["severity"] == "High": st.error(msg)
-                elif flag["severity"] == "Medium": st.warning(msg)
-                else: st.success(msg)
+                if flag["severity"] == "High":
+                    st.error(msg)
+                elif flag["severity"] == "Medium":
+                    st.warning(msg)
+                else:
+                    st.success(msg)
 
         with tabs[5]:
             st.subheader("AI-assisted preliminary credit memo")
@@ -790,7 +778,7 @@ def main() -> None:
                     st.session_state["ai_memo"] = memo
             if st.session_state.get("ai_memo"):
                 st.markdown(st.session_state["ai_memo"])
-                st.download_button("Download credit memo", st.session_state["ai_memo"].encode("utf-8"), f"{company['ticker']}_credit_memo.txt", "text/plain")
+                st.download_button("Download credit memo", st.session_state["ai_memo"].encode("utf-8"), f"{company['ticker']}_credit_memo.txt", "text/plain", key=f"dl_memo_{company['ticker']}")
             else:
                 st.info("Add GEMINI_API_KEY in Streamlit Secrets or enter it in the sidebar when prompted to generate AI commentary.")
 
@@ -823,6 +811,7 @@ def main() -> None:
             st.subheader("Data sources and methodology")
             _render_data_sources(company, latest)
             st.caption("Yahoo Finance does not provide every borrower-level input required for underwriting. Missing values must be entered and verified by the analyst.")
+
 
 def div_safe(a: Any, b: Any) -> float | None:
     a, b = _safe_float(a), _safe_float(b)

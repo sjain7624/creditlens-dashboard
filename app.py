@@ -285,7 +285,7 @@ def _chart_financials(financials: pd.DataFrame, market: dict[str, Any]) -> None:
             st.plotly_chart(
                 fig,
                 use_container_width=True,
-                key="financials_chart_main"
+                key=f"{key_prefix}_rev_ebitda_ni"
             )
     with col2:
         if {"revenue", "ebitda"}.issubset(data.columns):
@@ -328,7 +328,7 @@ def _render_company_overview(company: dict[str, Any]) -> None:
     cols = st.columns(4)
     for i, (label, field) in enumerate(fields):
         cols[i % 4].metric(label, _money(latest.get(field), prefix))
-    _chart_financials(financials, market)
+    _chart_financials(financials, market, key_prefix=f"overview_{company.get('ticker', 'default')}")
     if not company["price_history"].empty:
         prices = company["price_history"].reset_index()
         date_col = prices.columns[0]
@@ -712,7 +712,7 @@ def main() -> None:
                 st.info("No annual financial statement data was returned for this ticker.")
             else:
                 st.dataframe(financials, hide_index=True, use_container_width=True)
-                _chart_financials(financials, market)
+                _chart_financials(financials, market, key_prefix=f"overview_{company.get('ticker', 'default')}")
             st.markdown("#### Selected historical indicators")
             indicators = {
                 "Revenue growth (%)": latest.get("revenue_growth_pct"),
@@ -777,7 +777,7 @@ def main() -> None:
                 st.info("No annual statements were returned by Yahoo Finance for this ticker.")
             else:
                 st.dataframe(company["financials"], hide_index=True, use_container_width=True)
-                _chart_financials(company["financials"], market)
+                _chart_financials(company["financials"], market, key_prefix=f"fin_tab_empty_{company.get('ticker', 'default')}")
         for index in [3, 4, 5]:
             with tabs[index]:
                 st.info("Complete the analyst-confirmed facility and CFADS inputs in the Credit overview tab to unlock this module.")

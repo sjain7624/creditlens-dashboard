@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import yfinance as yf
 import hashlib
 import io
 import os
@@ -321,6 +322,70 @@ def _chart_financials(financials: pd.DataFrame, market: dict[str, Any], key_pref
                 st.plotly_chart(fig, use_container_width=True, key=f"{key_prefix}_margins")
 
 
+
+
+def _resolve_market_metrics(
+    ticker_symbol: str, market: dict[str, Any], latest: dict[str, Any]
+) -> tuple[float | None, float | None, float | None]:
+  scale = _safe_float(market.get("scale_factor")) or (
+      1e7
+      if market.get("currency") == "INR"
+      and market.get("display_unit") == "INR crore"
+      else 1.0
+  )
+  price = _safe_float(market.get("current_price"))
+  mcap = _safe_float(market.get("market_cap"))
+  ev = _safe_float(market.get("enterprise_value"))
+  beta = _safe_float(market.get("beta"))
+
+  if mcap is None or price is None:
+    try:
+      fi = yf.Ticker(ticker_symbol).fast_info
+      if price is None:
+        price = _safe_float(
+            fi.get("lastPrice")
+            or fi.get("last_price")
+            or fi.get("previousClose")
+        )
+      if mcap is None:
+        raw_mcap = _safe_float(fi.get("marketCap") or fi.get("market_cap"))
+        if raw_mcap is not None:
+          mcap = (
+              raw_mcap / scale if scale > 1 and raw_mcap > 1e6 else raw_mcap
+          )
+      if mcap is None and price is not None:
+        shares = _safe_float(fi.get("shares"))
+        if shares is not None and shares > 0:
+          raw_mcap = price * shares
+          mcap = (
+              raw_mcap / scale if scale > 1 and raw_mcap > 1e6 else raw_mcap
+          )
+    except Exception:
+      pass
+
+  if mcap is None and price is not None:
+    for share_key in (
+        "ordinary_shares",
+        "share_issued",
+        "shares_outstanding",
+        "diluted_shares",
+    ):
+      shares = _safe_float(latest.get(share_key)) or _safe_float(
+          market.get(share_key)
+      )
+      if shares is not None and shares > 0:
+        raw_mcap = price * shares
+        mcap = raw_mcap / scale if scale > 1 and raw_mcap > 1e6 else raw_mcap
+        break
+
+  if ev is None and mcap is not None:
+    total_debt = _safe_float(latest.get("total_debt"))
+    cash = _safe_float(latest.get("cash"))
+    if total_debt is not None and cash is not None:
+      ev = mcap + total_debt - cash
+
+  return mcap, ev, beta
+    
 def _render_company_overview(company: dict[str, Any]) -> None:
     market = company["market"]
     financials = company["financials"]
@@ -335,12 +400,12 @@ def _render_company_overview(company: dict[str, Any]) -> None:
     st.caption(f"Yahoo Finance retrieval: {company['retrieved_at']} | Monetary units: {market.get('display_unit')}")
     if market.get("industry") == "N/A" or "manufact" not in str(market.get("industry", "")).lower():
         st.warning("This CREDITLENS build is designed around manufacturing borrowers. The ticker is still analysed, but confirm that the company is a manufacturing business before interpreting industry-specific indicators.")
+    mcap, ev, beta = _resolve_market_metrics(company["ticker"], market, latest)
     metrics = st.columns(4)
     metrics[0].metric("Share price", _money(market.get("current_price"), prefix))
     metrics[1].metric("Market capitalisation", _money(mcap, prefix))
-    metrics[2].metric("Enterprise value", _money(market.get("enterprise_value"), prefix))
+    metrics[2].metric("Enterprise value", _money(ev, prefix))
     metrics[3].metric("Beta", _multiple(beta))
-
     st.markdown("#### Latest reported financial period")
     fields = [
         ("Revenue", "revenue"), ("EBITDA", "ebitda"), ("EBIT", "ebit"),

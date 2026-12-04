@@ -366,7 +366,7 @@ def _render_company_overview(company: dict[str, Any]) -> None:
     cols = st.columns(4)
     for i, (label, field) in enumerate(fields):
         cols[i % 4].metric(label, _money(latest.get(field), prefix))
-    _chart_financials(financials, market, key_prefix=f"overview_{company['ticker']}")}")
+    _chart_financials(financials, market, key_prefix=f"overview_{company['ticker']}")
     if not company["price_history"].empty:
         prices = company["price_history"].reset_index()
         date_col = prices.columns[0]
@@ -750,7 +750,7 @@ def main() -> None:
                 st.info("No annual financial statement data was returned for this ticker.")
             else:
                 st.dataframe(financials, hide_index=True, use_container_width=True)
-                _chart_financials(financials, market, key_prefix=f"overview_{company['ticker']}")}")
+                _chart_financials(financials, market, key_prefix=f"overview_{company['ticker']}")
             st.markdown("#### Selected historical indicators")
             indicators = {
                 "Revenue growth (%)": latest.get("revenue_growth_pct"),
